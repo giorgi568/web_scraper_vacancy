@@ -1,40 +1,62 @@
 import scrapy
+from scrapy.http import JsonRequest
 
 
 class VacancySpider(scrapy.Spider):
     name = "vacancy"
+    # same api the hr.ge website uses, it is undocumented so it can change
+    api_url = "https://api.p.hr.ge/public-portal/tenant/1/api/v3"
+    # both can be changed from the command line: -a searchWord=... -a page_size=...
+    # an empty searchWord returns every vacancy on the site
     searchWord = "იურისტი"
-    start_urls = [
-    f'https://www.hr.ge/search-posting?q={searchWord}'
-    ]
+    page_size = 100
 
-    def parse(self, response):
-        for link in response.css("a.tile__title::attr(href)").getall():
-            job_link = response.urljoin(link)
-            yield scrapy.Request(url=job_link, callback=self.parse_job)
-    
+    custom_settings = {
+        "DOWNLOAD_DELAY": 0.5,
+    }
 
-    def get_fact(self, response, label):
-        # job details are label/value rows, a row is missing if the employer left it empty
-        return response.xpath(
-            '//dt[normalize-space()=$label]/following-sibling::dd[1]', label=label
-        ).xpath("normalize-space()").get()
+    async def start(self):
+        yield self.search_request(0)
 
-    def parse_job(self, response):
-        job_data = {
-            "title" : response.css("h1.summary__title").xpath("normalize-space()").get(),
-            "company" : response.css("div.summary__company").xpath("normalize-space()").get(),
-            "ganakveti" : self.get_fact(response, "განაკვეთი:"),
-            "salary" : self.get_fact(response, "ანაზღაურება:"),
+    def search_request(self, start):
+        data = {"Start": start, "Limit": int(self.page_size)}
+        if self.searchWord:
+            data["Query"] = self.searchWord
+        return JsonRequest(
+            f"{self.api_url}/announcement-search",
+            data=data,
+            callback=self.parse,
+            cb_kwargs={"start": start},
+        )
+
+    def parse(self, response, start):
+        results = response.json()["data"]["announcements"]
+        for job in results["items"]:
+            yield scrapy.Request(
+                f"{self.api_url}/announcement/{job['announcementId']}",
+                callback=self.parse_job,
+                cb_kwargs={"locations": job["locations"]},
+            )
+
+        next_start = start + int(self.page_size)
+        if results["items"] and next_start < results["totalCount"]:
+            yield self.search_request(next_start)
+
+    def parse_job(self, response, locations):
+        job = response.json()["data"]["announcement"]
+        requirements = job.get("announcementRequirements") or {}
+
+        yield {
+            "id": job["announcementId"],
+            "title": job["title"].strip(),
+            # anonymous employers only have a placeholder name
+            "company": None if job["isAnonymous"] else job["customerName"].strip(),
+            "city": ", ".join(locations or []),
+            "work_schedule": requirements.get("workScheduleName"),
+            # salary is None if the employer did not list it
+            "salary_from": job.get("salaryFrom"),
+            "salary_to": job.get("salaryTo"),
+            "salary_bonus": job.get("isWithBonus"),
+            "deadline": job["deadlineDate"],
+            "url": f"https://www.hr.ge/announcement/{job['announcementId']}",
         }
-
-        yield job_data
-
-
-        # for title in response.css("div.title--bold-desktop::text").getall():
-        #     yield {
-        #         "title" : title
-        #     }
-
-        # body_page = response.css("a.title") 
-        # a.title ::attr(href)

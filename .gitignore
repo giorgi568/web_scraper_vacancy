@@ -4,3 +4,4 @@ venv/
 __pycache__/
 *.pyc
 .scrapy/
+for_vacancy/vacancies.json
