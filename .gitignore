@@ -5,3 +5,5 @@ __pycache__/
 *.pyc
 .scrapy/
 for_vacancy/vacancies.json
+for_vacancy/all_vacancies.json
+for_vacancy/vacancies.log
